@@ -111,9 +111,11 @@ function formatReviewMarkdown(payload, meta = {}) {
   for (const c of sorted) {
     const sev = String(c.severity || "info").toUpperCase();
     const file = c.file || "(unknown)";
+    const loc =
+      c.line && Number(c.line) > 0 ? `${file}:${c.line}` : file;
     const msg = c.message || "";
     const reason = c.reason ? ` \`${c.reason}\`` : "";
-    lines.push(`- **[${sev}]** \`${file}\`: ${msg}${reason}`);
+    lines.push(`- **[${sev}]** \`${loc}\`: ${msg}${reason}`);
   }
 
   lines.push("");
@@ -149,6 +151,111 @@ function extractJson(text) {
   }
 }
 
+function parseLine(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n < 1) return null;
+  return Math.floor(n);
+}
+
+/**
+ * Map: file path -> [{ line, text }] for lines present in the new-file side of the diff.
+ */
+function parseDiffNewLines(diff) {
+  const byFile = new Map();
+  const chunks = diff.split(/(?=^diff --git )/m).filter(Boolean);
+
+  for (const chunk of chunks) {
+    const header = chunk.match(/^diff --git a\/(.+?) b\/(.+)$/m);
+    if (!header) continue;
+    const file = header[2];
+    let newLine = 0;
+
+    for (const row of chunk.split("\n")) {
+      const hunk = row.match(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
+      if (hunk) {
+        newLine = parseInt(hunk[1], 10);
+        continue;
+      }
+      if (
+        row.startsWith("+++ ") ||
+        row.startsWith("--- ") ||
+        row.startsWith("diff ") ||
+        row.startsWith("index ") ||
+        row.startsWith("new file mode") ||
+        row.startsWith("deleted file mode") ||
+        row.startsWith("similarity index")
+      ) {
+        continue;
+      }
+      if (row.startsWith("\\")) continue;
+
+      if (row.startsWith("+") && !row.startsWith("+++")) {
+        const text = row.slice(1);
+        if (!byFile.has(file)) byFile.set(file, []);
+        byFile.get(file).push({ line: newLine, text });
+        newLine += 1;
+      } else if (row.startsWith(" ")) {
+        newLine += 1;
+      }
+    }
+  }
+  return byFile;
+}
+
+function fileMatches(commentFile, diffFile) {
+  const a = String(commentFile || "").replace(/^\.\//, "");
+  const b = String(diffFile || "").replace(/^\.\//, "");
+  if (!a || !b) return false;
+  if (a === b) return true;
+  return a.endsWith("/" + b) || b.endsWith("/" + a) || path.basename(a) === path.basename(b);
+}
+
+function linesForFile(byFile, commentFile) {
+  for (const [f, rows] of byFile.entries()) {
+    if (fileMatches(commentFile, f)) return rows;
+  }
+  return [];
+}
+
+const LINE_HINTS = [
+  { test: /sql|inject|concat/i, patterns: [/\+.*name|SELECT.*\+|' \+ /i, /var q =/i] },
+  { test: /hardcoded-secret/i, patterns: [/INTERNAL_TOKEN|sk-demo|process\.env/i] },
+  { test: /logic-bug/i, patterns: [/toUpperCase|user\.name/] },
+  { test: /fetch-without/i, patterns: [/await fetch\(/] },
+  { test: /console|style/i, patterns: [/console\.log/, /\bvar\s+\w/] },
+  { test: /\/search|search/i, patterns: [/pathname === "\/search"/] },
+  { test: /admin\/stats|admin/i, patterns: [/pathname === "\/admin\/stats"/] },
+  { test: /weather/i, patterns: [/pathname === "\/weather"/] },
+];
+
+function guessLineFromDiff(comment, rows) {
+  if (!rows.length) return null;
+  const blob = [comment.reason, comment.message].join(" ");
+  const hints = LINE_HINTS.filter((h) => h.test.test(blob));
+  const patterns = hints.length ? hints.flatMap((h) => h.patterns) : [];
+
+  for (const { line, text } of rows) {
+    if (patterns.some((p) => p.test(text))) return line;
+  }
+  return rows[0].line;
+}
+
+function enrichCommentsWithDiff(comments, diff) {
+  const byFile = parseDiffNewLines(diff);
+  return comments.map((c) => {
+    const rows = linesForFile(byFile, c.file);
+    let line = parseLine(c.line);
+    if (line && rows.length && !rows.some((r) => r.line === line)) {
+      const near = rows.find((r) => Math.abs(r.line - line) <= 3);
+      if (near) line = near.line;
+    }
+    if (!line && rows.length) {
+      line = guessLineFromDiff(c, rows);
+    }
+    return { ...c, line: line || null };
+  });
+}
+
 function validatePayload(obj) {
   if (!obj || typeof obj !== "object" || !Array.isArray(obj.comments)) {
     return null;
@@ -157,6 +264,7 @@ function validatePayload(obj) {
     .filter((c) => c && typeof c === "object")
     .map((c) => ({
       file: String(c.file || ""),
+      line: parseLine(c.line),
       severity: String(c.severity || "info"),
       message: String(c.message || ""),
       reason: String(c.reason || ""),
@@ -254,6 +362,7 @@ async function callGemini(instructions, diff) {
     "You are a strict CI code-review bot.",
     "Follow the checklist exactly. Do not invent rules outside it.",
     "Return ONLY valid JSON matching the schema in the checklist.",
+    "Every comment MUST include file and 1-based line in the new file version (from unified diff @@ +START hunk headers).",
     "Review the git diff only — never assume the rest of the repository.",
   ].join(" ");
 
@@ -357,7 +466,7 @@ async function main() {
     return;
   }
 
-  const parsed = validatePayload(extractJson(modelText));
+  let parsed = validatePayload(extractJson(modelText));
   if (!parsed) {
     process.stdout.write(
       formatReviewMarkdown(
@@ -377,6 +486,10 @@ async function main() {
     }
     return;
   }
+
+  parsed = {
+    comments: enrichCommentsWithDiff(parsed.comments, diff),
+  };
 
   try {
     fs.writeFileSync("review.json", JSON.stringify(parsed, null, 2));

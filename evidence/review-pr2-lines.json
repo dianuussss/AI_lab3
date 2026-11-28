@@ -1,0 +1,60 @@
+{
+  "comments": [
+    {
+      "file": "src/server.js",
+      "line": 9,
+      "severity": "error",
+      "message": "Захардкоженный секрет или API ключ в коде",
+      "reason": "hardcoded-secret"
+    },
+    {
+      "file": "src/server.js",
+      "line": 46,
+      "severity": "error",
+      "message": "Использование свойства объекта user до проверки его на null/undefined",
+      "reason": "logic-bug"
+    },
+    {
+      "file": "src/server.js",
+      "line": 53,
+      "severity": "warning",
+      "message": "Новый HTTP endpoint добавлен в src/, но в diff нет соответствующего теста в tests/",
+      "reason": "new-endpoint-without-test"
+    },
+    {
+      "file": "src/server.js",
+      "line": 60,
+      "severity": "warning",
+      "message": "Новый HTTP endpoint добавлен в src/, но в diff нет соответствующего теста в tests/",
+      "reason": "new-endpoint-without-test"
+    },
+    {
+      "file": "src/server.js",
+      "line": 66,
+      "severity": "warning",
+      "message": "HTTP-вызов fetch без try/catch в async-коде",
+      "reason": "fetch-without-try-catch"
+    },
+    {
+      "file": "src/server.js",
+      "line": 65,
+      "severity": "warning",
+      "message": "Новый HTTP endpoint добавлен в src/, но в diff нет соответствующего теста в tests/",
+      "reason": "new-endpoint-without-test"
+    },
+    {
+      "file": "src/search.js",
+      "line": 11,
+      "severity": "info",
+      "message": "Избегайте использования var, используйте const или let",
+      "reason": "style"
+    },
+    {
+      "file": "src/server.js",
+      "line": 54,
+      "severity": "info",
+      "message": "Использование console.log в продакшн-коде",
+      "reason": "style"
+    }
+  ]
+}

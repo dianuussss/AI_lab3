@@ -11,9 +11,9 @@
 | Evaluation PR | https://github.com/dianuussss/AI_lab3/pull/2 |
 | Ветка | `lab/eval-v2` |
 | Ground truth | `ground-truth/planted-issues.md` |
-| Raw JSON (с `line`) | `evidence/review-pr2-lines.json` |
-| Предыдущий прогон без line | `evidence/review-pr2.json` |
-| Успешный run (line numbers) | https://github.com/dianuussss/AI_lab3/actions/runs/46164581704 |
+| Raw JSON (строчный review) | `evidence/review-pr2-inline.json` |
+| Предыдущий прогон | `evidence/review-pr2-lines.json` |
+| Успешный run | https://github.com/dianuussss/AI_lab3/actions/runs/48323228461 |
 
 ## 2. Архитектура решения
 
@@ -57,49 +57,44 @@
 
 ## 4. Метрики (precision / recall / FP + line)
 
-Актуальный прогон: [PR #2](https://github.com/dianuussss/AI_lab3/pull/2), комментарий с **`file:line`** (2026-11-28). JSON: `evidence/review-pr2-lines.json`.
+Актуальный прогон: один review со строчными комментариями на вкладке Files changed, [PR #2](https://github.com/dianuussss/AI_lab3/pull/2) (2026-12-09). JSON: `evidence/review-pr2-inline.json`.
 
 ```bash
-node scripts/score-review.js evidence/review-pr2-lines.json
+node scripts/score-review.js evidence/review-pr2-inline.json
 ```
 
-### Сопоставление с GT (класс проблемы + строка)
+### Сопоставление с GT
 
-| GT | Эталон line | Найден? | line бота | line ±3 |
-|----|-------------|---------|-----------|---------|
-| GT-1 SQL injection | 11 | **нет** | — | — |
-| GT-2 null deref | 47 | да | 46 | ✓ |
-| GT-3 hardcoded secret | 8 | да | 9 | ✓ |
-| GT-4 `/search` без теста | 55 | да | 53 | ✓ |
-| GT-5 `/admin/stats` без теста | 64 | да | 60 | ✗ |
-| GT-6 bare fetch | 70 | да | 66 | ✗ |
-| GT-7 console.log | 58 | да | 54 | ✗ |
-| GT-8 `var` | 11 | да | 11 | ✓ |
+| GT | Эталон line | line бота |
+|----|-------------|-----------|
+| GT-1 SQL injection | 11 | 11 |
+| GT-2 null deref | 47 | 47 |
+| GT-3 hardcoded secret | 8 | 8 |
+| GT-4 `/search` без теста | 55 | 55 |
+| GT-5 `/admin/stats` без теста | 64 | 64 |
+| GT-6 bare fetch | 70 | 70 |
+| GT-7 console.log | 58 | 58 |
+| GT-8 `var` | 11 | 11 |
 
-На `src/search.js:11` бот отметил только `style` (`var`), **пропустил SQL injection** (GT-1).
+На `src/search.js:11` два отдельных комментария: SQL injection и `var`.
 
-Доп. comment: `src/server.js:65` — `/weather` без теста (валидно по чеклисту, в GT не входит).
+### Результаты
 
-### Результаты (пересчёт)
+| Метрика | Значение |
+|---------|----------|
+| TP / FN / FP | **8 / 0 / 0** |
+| **precision** | **1.00** |
+| **recall** | **1.00** |
+| **line recall** (точное совпадение, допуск ±3) | **1.00** (8/8) |
 
-| Метрика | До `line` (старый прогон) | После `line` (актуальный) |
-|---------|---------------------------|---------------------------|
-| TP / FN | 8 / 0 | **7 / 1** (пропущен GT-1) |
-| FP (extra comments) | 0–1 | **1** (`/weather` без теста) |
-| **precision** | 1.00 | **0.875** |
-| **recall** | 1.00 | **0.875** |
-| **line recall** (±3 от эталона) | — | **0.50** (4/8) |
-| Комментариев с `line` | 0 | **8/8** |
-
-False-positive bait по-прежнему не сработали.
+False-positive bait не сработали.
 
 ## 5. Качество ревьюера (краткий разбор)
 
-- **Плюс:** каждый comment теперь с `file:line` — удобнее править PR; в JSON 100% полей `line`.
-- **Минус recall:** на одной строке `search.js:11` модель выбрала только `var`, не SQL — нужен явный пункт в инструкции про несколько нарушений на одной строке (добавлен).
-- **Line accuracy:** часть `line` смещена на 4+ строк (endpoint blocks) — модель указывает близкий `if`, но не точную строку нарушения.
-- Bait не сработали; `/weather` без теста — корректный extra finding.
-- Pipeline: enrich из diff подставляет `line`, если модель ошиблась или не указала номер.
+- Публикация совпадает с лекцией: один review `COMMENT` и комментарии к строкам на Files changed, а не один общий комментарий к PR.
+- Номера строк модель берёт из префиксов `L<n>` в diff; строка вне diff в inline-review не уходит.
+- На этом прогоне все 8 эталонов попали в точную строку, включая оба замечания на `search.js:11`.
+- Bait не сработали.
 
 ## 6. Чек-лист перед сдачей
 

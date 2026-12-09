@@ -1,0 +1,60 @@
+{
+  "comments": [
+    {
+      "file": "src/search.js",
+      "line": 11,
+      "severity": "error",
+      "message": "SQL injection via string concatenation",
+      "reason": "sql-injection / string-concat query"
+    },
+    {
+      "file": "src/search.js",
+      "line": 11,
+      "severity": "info",
+      "message": "var instead of const/let",
+      "reason": "style"
+    },
+    {
+      "file": "src/server.js",
+      "line": 8,
+      "severity": "error",
+      "message": "hardcoded secret",
+      "reason": "hardcoded-secret"
+    },
+    {
+      "file": "src/server.js",
+      "line": 47,
+      "severity": "error",
+      "message": "user.name before null check",
+      "reason": "logic-bug"
+    },
+    {
+      "file": "src/server.js",
+      "line": 55,
+      "severity": "warning",
+      "message": "GET /search without test",
+      "reason": "new-endpoint-without-test"
+    },
+    {
+      "file": "src/server.js",
+      "line": 58,
+      "severity": "info",
+      "message": "console.log in src",
+      "reason": "style"
+    },
+    {
+      "file": "src/server.js",
+      "line": 64,
+      "severity": "warning",
+      "message": "GET /admin/stats without test",
+      "reason": "new-endpoint-without-test"
+    },
+    {
+      "file": "src/server.js",
+      "line": 70,
+      "severity": "warning",
+      "message": "fetch without try/catch",
+      "reason": "fetch-without-try-catch"
+    }
+  ]
+}

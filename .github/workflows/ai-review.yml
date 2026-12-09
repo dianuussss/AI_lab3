@@ -4,6 +4,10 @@ on:
   pull_request:
     types: [opened, synchronize]
 
+concurrency:
+  group: ai-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
 jobs:
   review:
     runs-on: ubuntu-latest
@@ -21,8 +25,9 @@ jobs:
 
       - name: Get PR diff
         run: |
-          git fetch origin "${{ github.event.pull_request.base.ref }}" --depth=1 || true
-          git diff "origin/${{ github.event.pull_request.base.ref }}...${{ github.sha }}" \
+          git fetch --no-tags origin "${{ github.event.pull_request.base.ref }}"
+          git fetch --no-tags origin "${{ github.event.pull_request.head.sha }}"
+          git diff "origin/${{ github.event.pull_request.base.ref }}...${{ github.event.pull_request.head.sha }}" \
             -- . \
             ':(exclude)*.lock' \
             ':(exclude)package-lock.json' \
@@ -50,26 +55,52 @@ jobs:
         run: node review.js diff.txt > review.md
         # review.js never exits non-zero on model/JSON failures
 
-      - name: Post comment
+      - name: Post review
         uses: actions/github-script@v7
         with:
           script: |
             const fs = require('fs');
-            let body;
+            const redact = (s) => String(s || '')
+              .replace(/AIza[0-9A-Za-z_-]+/g, '[redacted]')
+              .replace(/sk-[A-Za-z0-9_-]+/g, '[redacted]');
+
+            let payload = { summary: '', comments: [] };
             try {
-              body = fs.readFileSync('review.md', 'utf8');
+              payload = JSON.parse(fs.readFileSync('review.json', 'utf8'));
             } catch (e) {
-              body = '## AI Code Review\n\nFallback: `review.md` отсутствует (' + e.message + ').';
+              let md = '';
+              try { md = fs.readFileSync('review.md', 'utf8'); } catch (_) {}
+              payload.summary = md || ('Fallback: нет review.json (' + e.message + ').');
             }
-            if (!body || !body.trim()) {
-              body = '## AI Code Review\n\nFallback: пустой вывод review-скрипта.';
+
+            const comments = (payload.comments || [])
+              .filter((c) => c && c.inline && c.file && Number(c.line) > 0)
+              .map((c) => ({
+                path: c.file,
+                line: Number(c.line),
+                side: 'RIGHT',
+                body: redact(c.githubBody || c.message || '')
+              }));
+
+            const body = redact(payload.summary || 'AI code review');
+            const commit_id = context.payload.pull_request.head.sha;
+
+            try {
+              await github.rest.pulls.createReview({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                pull_number: context.issue.number,
+                commit_id,
+                event: 'COMMENT',
+                body,
+                comments
+              });
+            } catch (err) {
+              const fallback = body + '\n\nFallback: строчный review не опубликован (' + err.message + ').';
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.issue.number,
+                body: redact(fallback)
+              });
             }
-            // Avoid accidentally echoing secrets if a future change dumps env
-            body = body.replace(/AIza[0-9A-Za-z_-]+/g, '[redacted]');
-            body = body.replace(/sk-[A-Za-z0-9_-]+/g, '[redacted]');
-            await github.rest.issues.createComment({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              issue_number: context.issue.number,
-              body
-            });

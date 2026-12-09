@@ -86,6 +86,7 @@ function writeSkipComment(reason) {
     "",
     `_Thresholds: ≤${MAX_DIFF_LINES} lines, ≤${MAX_CHANGED_FILES} files. Justification: keep prompt under ~context budget and avoid noisy mega-PRs._`,
   ].join("\n");
+  writeReviewJson({ summary: body, comments: [] });
   process.stdout.write(body + "\n");
 }
 
@@ -195,6 +196,8 @@ function parseDiffNewLines(diff) {
         byFile.get(file).push({ line: newLine, text });
         newLine += 1;
       } else if (row.startsWith(" ")) {
+        if (!byFile.has(file)) byFile.set(file, []);
+        byFile.get(file).push({ line: newLine, text: row.slice(1) });
         newLine += 1;
       }
     }
@@ -240,36 +243,131 @@ function guessLineFromDiff(comment, rows) {
   return rows[0].line;
 }
 
-function enrichCommentsWithDiff(comments, diff) {
+function annotateDiff(diff) {
+  const out = [];
+  const chunks = diff.split(/(?=^diff --git )/m).filter(Boolean);
+  for (const chunk of chunks) {
+    let newLine = 0;
+    let inHunk = false;
+    for (const row of chunk.split("\n")) {
+      if (/^@@ -\d+(?:,\d+)? \+(\d+)/.test(row)) {
+        newLine = parseInt(row.match(/\+(\d+)/)[1], 10);
+        inHunk = true;
+        out.push(row);
+        continue;
+      }
+      const meta =
+        !inHunk ||
+        row.startsWith("diff ") ||
+        row.startsWith("index ") ||
+        row.startsWith("--- ") ||
+        row.startsWith("+++ ") ||
+        row.startsWith("new file") ||
+        row.startsWith("deleted file") ||
+        row.startsWith("similarity ");
+      if (meta) {
+        if (row) out.push(row);
+        continue;
+      }
+      if (row.startsWith("+") && !row.startsWith("+++")) {
+        out.push(`L${newLine} ${row}`);
+        newLine += 1;
+      } else if (row.startsWith("-") && !row.startsWith("---")) {
+        out.push(`     ${row}`);
+      } else if (row.startsWith(" ")) {
+        out.push(`L${newLine} ${row}`);
+        newLine += 1;
+      } else if (row) {
+        out.push(row);
+      }
+    }
+    out.push("");
+  }
+  return out.join("\n");
+}
+
+function commentGithubBody(c) {
+  const sev = String(c.severity || "info").toUpperCase();
+  let body = `**[${sev}]** ${c.message || ""}`;
+  if (c.reason) body += `\n\n\`${c.reason}\``;
+  const suggestion = typeof c.suggestion === "string" ? c.suggestion : "";
+  if (suggestion && !suggestion.includes("\n")) {
+    body += `\n\n\`\`\`suggestion\n${suggestion}\n\`\`\``;
+  }
+  return body;
+}
+
+function classifyComments(comments, diff) {
   const byFile = parseDiffNewLines(diff);
   return comments.map((c) => {
     const rows = linesForFile(byFile, c.file);
-    let line = parseLine(c.line);
-    if (line && rows.length && !rows.some((r) => r.line === line)) {
-      const near = rows.find((r) => Math.abs(r.line - line) <= 3);
-      if (near) line = near.line;
-    }
-    if (!line && rows.length) {
-      line = guessLineFromDiff(c, rows);
-    }
-    return { ...c, line: line || null };
+    const canonical =
+      [...byFile.keys()].find((f) => fileMatches(c.file, f)) || c.file;
+    const inline = Boolean(c.line && rows.some((r) => r.line === c.line));
+    return {
+      ...c,
+      file: canonical,
+      inline,
+      githubBody: commentGithubBody(c),
+    };
   });
+}
+
+function buildSummary(modelSummary, comments, note) {
+  const parts = [];
+  if (modelSummary) parts.push(String(modelSummary).trim());
+  if (note) parts.push(note);
+  const orphans = (comments || []).filter((c) => !c.inline);
+  if (orphans.length) {
+    parts.push(
+      [
+        "Замечания вне diff (не опубликованы как строчные — GitHub отклонил бы review):",
+        ...orphans.map(
+          (c) => `- \`${c.file || "?"}:${c.line || "?"}\` ${c.message || ""}`
+        ),
+      ].join("\n")
+    );
+  }
+  const inlineCount = (comments || []).filter((c) => c.inline).length;
+  if (!parts.length) {
+    parts.push(
+      inlineCount
+        ? `Строчных замечаний: ${inlineCount}.`
+        : "Замечаний по чеклисту нет."
+    );
+  }
+  return parts.join("\n\n");
+}
+
+function writeReviewJson(obj) {
+  try {
+    fs.writeFileSync("review.json", JSON.stringify(obj, null, 2));
+  } catch {
+    /* ignore */
+  }
 }
 
 function validatePayload(obj) {
   if (!obj || typeof obj !== "object" || !Array.isArray(obj.comments)) {
     return null;
   }
+  const allowed = new Set(["error", "warning", "info"]);
   const comments = obj.comments
     .filter((c) => c && typeof c === "object")
     .map((c) => ({
-      file: String(c.file || ""),
+      file: String(c.file || "").replace(/^\.\//, ""),
       line: parseLine(c.line),
-      severity: String(c.severity || "info"),
+      severity: allowed.has(String(c.severity || "").toLowerCase())
+        ? String(c.severity).toLowerCase()
+        : "info",
       message: String(c.message || ""),
       reason: String(c.reason || ""),
+      suggestion: typeof c.suggestion === "string" ? c.suggestion : "",
     }));
-  return { comments };
+  return {
+    summary: typeof obj.summary === "string" ? obj.summary : "",
+    comments,
+  };
 }
 
 function sleep(ms) {
@@ -362,7 +460,8 @@ async function callGemini(instructions, diff) {
     "You are a strict CI code-review bot.",
     "Follow the checklist exactly. Do not invent rules outside it.",
     "Return ONLY valid JSON matching the schema in the checklist.",
-    "Every comment MUST include file and 1-based line in the new file version (from unified diff @@ +START hunk headers).",
+    "The diff is annotated: each new-file line starts with L<number>. Copy that number into line. Do not invent line numbers.",
+    "Include summary. suggestion is optional and only a single replacement line for an obvious local fix.",
     "Review the git diff only — never assume the rest of the repository.",
   ].join(" ");
 
@@ -370,7 +469,7 @@ async function callGemini(instructions, diff) {
     "# Review checklist",
     instructions,
     "",
-    "# PR diff (filtered)",
+    "# PR diff (filtered, line numbers are the L<n> prefixes)",
     "```diff",
     diff.slice(0, 120_000),
     "```",
@@ -433,75 +532,48 @@ async function main() {
 
   const instructions = readFileSafe(instructionsPath);
   if (!instructions) {
-    process.stdout.write(
-      formatReviewMarkdown(
-        { comments: [] },
-        {
-          note: `Fallback: не найден файл инструкций \`${instructionsPath}\`. Модель не вызывалась.`,
-        }
-      ) + "\n"
-    );
+    const note = `Fallback: не найден файл инструкций \`${instructionsPath}\`. Модель не вызывалась.`;
+    writeReviewJson({ summary: `## AI Code Review\n\n${note}`, comments: [] });
+    process.stdout.write(formatReviewMarkdown({ comments: [] }, { note }) + "\n");
     return;
   }
 
   let modelText;
   try {
-    modelText = await callGemini(instructions, diff);
+    modelText = await callGemini(instructions, annotateDiff(diff));
   } catch (err) {
     const msg = err && err.name === "AbortError" ? "timeout" : String(err.message || err);
+    const note = `Fallback: вызов модели не удался (${msg}). CI не падает.`;
+    writeReviewJson({ summary: `## AI Code Review\n\n${note}`, comments: [], error: msg });
     process.stdout.write(
-      formatReviewMarkdown(
-        { comments: [] },
-        {
-          note: `Fallback: вызов модели не удался (${msg}). CI не падает.`,
-        }
-      ) + "\n"
+      formatReviewMarkdown({ comments: [] }, { note }) + "\n"
     );
-    // Also dump structured empty JSON sidecar for debugging in CI artifacts if needed
-    try {
-      fs.writeFileSync("review.json", JSON.stringify({ comments: [], error: msg }, null, 2));
-    } catch {
-      /* ignore */
-    }
     return;
   }
 
   let parsed = validatePayload(extractJson(modelText));
   if (!parsed) {
+    const note = "Fallback: модель вернула невалидный JSON / мусор. CI не падает.";
+    writeReviewJson({
+      summary: `## AI Code Review\n\n${note}`,
+      comments: [],
+      raw: String(modelText).slice(0, 4000),
+    });
     process.stdout.write(
-      formatReviewMarkdown(
-        { comments: [] },
-        {
-          note: "Fallback: модель вернула невалидный JSON / мусор. CI не падает.",
-        }
-      ) + "\n"
+      formatReviewMarkdown({ comments: [] }, { note }) + "\n"
     );
-    try {
-      fs.writeFileSync(
-        "review.json",
-        JSON.stringify({ comments: [], raw: String(modelText).slice(0, 4000) }, null, 2)
-      );
-    } catch {
-      /* ignore */
-    }
     return;
   }
 
+  const comments = classifyComments(parsed.comments, diff);
+  const note = skipped.length ? `Игнорированы: ${skipped.join(", ")}` : "";
   parsed = {
-    comments: enrichCommentsWithDiff(parsed.comments, diff),
+    summary: buildSummary(parsed.summary, comments, note),
+    comments,
   };
+  writeReviewJson(parsed);
 
-  try {
-    fs.writeFileSync("review.json", JSON.stringify(parsed, null, 2));
-  } catch {
-    /* ignore */
-  }
-
-  const meta = {};
-  if (skipped.length) {
-    meta.note = `Игнорированы: ${skipped.join(", ")}`;
-  }
-  process.stdout.write(formatReviewMarkdown(parsed, meta) + "\n");
+  process.stdout.write(formatReviewMarkdown(parsed, note ? { note } : {}) + "\n");
 }
 
 main().catch((err) => {

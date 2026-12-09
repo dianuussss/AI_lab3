@@ -19,9 +19,9 @@
 
 1. Trigger: `pull_request` → `opened` / `synchronize`.
 2. `actions/checkout@v4` с `fetch-depth: 0`.
-3. **Three-dot diff** всего PR:
+3. **Three-dot diff** всего PR до **head-коммита** (`pull_request.head.sha`, не merge-коммит `github.sha`):
    ```bash
-   git diff origin/${{ base }}...${{ github.sha }} -- . \
+   git diff origin/${{ base }}...${{ github.event.pull_request.head.sha }} -- . \
      ':(exclude)*.lock' ':(exclude)dist/*' ':(exclude)generated/*' ...
    ```
 4. `review.js` дополнительно отфильтровывает binary / `dist` / `generated` / `*.lock`.
@@ -29,8 +29,8 @@
 6. В prompt уходят только: `.github/review-instructions.md` + отфильтрованный diff (не весь репозиторий).
 7. Модель: Google Gemini (ListModels + fallback по flash-моделям, retry на 503) → structured JSON `{ "comments": [{ file, line, severity, message, reason }] }`.
 8. `review.js` при необходимости дополняет `line` по unified diff (`@@ +START`).
-9. Результат публикуется комментарием в PR через `actions/github-script@v7` (формат `file:line`).
-10. При timeout / HTTP error / битом JSON — fallback-комментарий, **exit code 0** (CI не красный).
+9. Публикация — **один** pull request review (`event: COMMENT`) с массивом строчных комментариев (`path`, `line`, `side: RIGHT`). Строка, которой нет в diff, в review не уходит, а попадает в итог `summary`. Локальная правка может быть блоком `suggestion`.
+10. При timeout / HTTP error / битом JSON / ошибке GitHub API — fallback, **exit code 0** (CI не красный).
 
 ### Почему порог 800 / 40
 
